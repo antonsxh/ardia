@@ -4395,6 +4395,7 @@ impl BrowserWindowView {
                 field_hidden: self.state.minimalism_in(id)
                     || ardia_theme::theme_look::hides("addressField")
                     || ardia_theme::theme_look::address_field_bottom(),
+                toolbarless: self.state.minimalism_in(id),
                 window_radius: corner.windowed,
                 window_edge_radius: corner.current,
             },
@@ -5709,7 +5710,7 @@ impl BrowserWindowView {
         if !crate::content::pane_handle::watches(
             &state,
             self.window_id.as_str(),
-            layout.layout,
+            layout.toolbarless,
             page_full,
         ) {
             self.pane_hover = None;

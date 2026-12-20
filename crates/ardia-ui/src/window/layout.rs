@@ -60,6 +60,7 @@ pub struct LayoutInput {
     pub page_full_screen: bool,
     pub has_sidebar: bool,
     pub field_hidden: bool,
+    pub toolbarless: bool,
     pub window_radius: f32,
     pub window_edge_radius: f32,
 }
@@ -80,6 +81,7 @@ pub struct ChromeLayout {
     pub first_row_top: f32,
     pub card: Rect,
     pub(crate) held: HeldPageSpans,
+    pub toolbarless: bool,
     pub toolbar: f32,
     pub toolbar_row: f32,
     pub custom_bar: bool,
@@ -435,6 +437,8 @@ fn docked_layout(input: LayoutInput, morph: FloatMorph) -> ChromeLayout {
         } else {
             0.0
         };
+        let toolbarless = input.toolbarless && input.has_sidebar;
+        let toolbar = if toolbarless { 0.0 } else { row.height };
         let top = strip_card_top(inset, strip_dock);
         let card = Rect::new(inset, top, width - 2.0 * inset, height - top - inset);
         let strip = (strip_dock > 0.0).then(|| strip_rect(width));
@@ -459,8 +463,9 @@ fn docked_layout(input: LayoutInput, morph: FloatMorph) -> ChromeLayout {
             first_row_top,
             card,
             held: HeldPageSpans::new(card, card.w),
-            toolbar: row.height,
-            toolbar_row: row.height,
+            toolbarless,
+            toolbar,
+            toolbar_row: toolbar,
             custom_bar: false,
             page_full_screen: false,
             window_frame,
@@ -492,6 +497,7 @@ fn docked_layout(input: LayoutInput, morph: FloatMorph) -> ChromeLayout {
             float_peek: 0.0,
         };
     }
+    let toolbarless = arc || input.toolbarless;
     let dock = ease(input.dock);
     let peek = ease(input.peek);
     let docked_left = frame.card_left_at(dock, sidebar_width);
@@ -567,8 +573,9 @@ fn docked_layout(input: LayoutInput, morph: FloatMorph) -> ChromeLayout {
         first_row_top,
         card,
         held: HeldPageSpans::new(card, (width - 2.0 * inset).max(0.0)),
-        toolbar: if arc { 0.0 } else { row.height },
-        toolbar_row: if arc { 0.0 } else { row.height },
+        toolbarless,
+        toolbar: if toolbarless { 0.0 } else { row.height },
+        toolbar_row: if toolbarless { 0.0 } else { row.height },
         custom_bar: false,
         page_full_screen: false,
         window_frame,
@@ -748,6 +755,7 @@ mod fixtures {
                 page_full_screen: false,
                 has_sidebar: true,
                 field_hidden: false,
+                toolbarless: false,
                 window_radius: WINDOW_CORNER_RADIUS,
                 window_edge_radius: WINDOW_CORNER_RADIUS,
             }
@@ -1053,6 +1061,104 @@ mod tests {
         });
         assert!(!docked.sidebar_field);
         crate::window::caption_buttons::draw_as(None);
+    }
+
+    #[test]
+    fn minimal_top_tabs_drop_the_toolbar_and_move_nothing_else() {
+        use crate::window::caption_buttons::draw_as;
+        use ardia_state::shortcuts::Platform;
+        for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+            draw_as(Some(platform));
+            for (dock, full_screen, compact, inset) in settings_grid() {
+                let plain = LayoutInput {
+                    dock,
+                    full_screen,
+                    compact,
+                    ..input(EffectiveLayout::TopStrip, inset)
+                };
+                let toolbar = chrome_layout(plain);
+                let minimal = chrome_layout(LayoutInput {
+                    toolbarless: true,
+                    field_hidden: true,
+                    ..plain
+                });
+                let case = format!("{platform:?} dock={dock} full={full_screen} inset={inset}");
+                assert!(toolbar.toolbar > 0.0 && !toolbar.toolbarless, "{case}");
+                assert!(minimal.toolbarless, "{case}");
+                assert_eq!(minimal.toolbar, 0.0, "{case}");
+                assert_eq!(minimal.toolbar_row, 0.0, "{case}");
+                assert_eq!(minimal.page(), minimal.card, "{case}");
+                assert_eq!(minimal.card, toolbar.card, "{case}");
+                assert_eq!(minimal.strip, toolbar.strip, "{case}");
+                assert_eq!(minimal.lights, toolbar.lights, "{case}");
+                assert_eq!(minimal.controls, toolbar.controls, "{case}");
+                assert_eq!(minimal.caption_corner, toolbar.caption_corner, "{case}");
+                assert_eq!(minimal.frame, toolbar.frame, "{case}");
+                assert_eq!(
+                    minimal.shows_strip_peek(false),
+                    toolbar.shows_strip_peek(false),
+                    "{case}"
+                );
+                let page_full = chrome_layout(LayoutInput {
+                    page_full_screen: true,
+                    toolbarless: true,
+                    ..plain
+                });
+                assert_eq!(page_full.toolbar, 0.0, "{case}");
+                assert_eq!(page_full.page(), page_full.card, "{case}");
+            }
+        }
+        draw_as(None);
+    }
+
+    fn settings_grid() -> Vec<(f32, bool, bool, f32)> {
+        let mut grid = Vec::new();
+        for dock in [0.0, 0.5, 1.0] {
+            for full_screen in [false, true] {
+                for compact in [false, true] {
+                    for inset in [0.0, 9.0] {
+                        grid.push((dock, full_screen, compact, inset));
+                    }
+                }
+            }
+        }
+        grid
+    }
+
+    #[test]
+    fn every_tab_window_that_hides_its_toolbar_draws_no_toolbar_in_any_layout() {
+        use EffectiveLayout::{ArcSidebar, Sidebar, TopStrip};
+        for layout in [Sidebar, ArcSidebar, TopStrip] {
+            for toolbarless in [false, true] {
+                for has_sidebar in [false, true] {
+                    for (dock, full_screen, compact, inset) in settings_grid() {
+                        for trailing in [false, true] {
+                            let laid = chrome_layout(LayoutInput {
+                                dock,
+                                full_screen,
+                                compact,
+                                trailing,
+                                has_sidebar,
+                                toolbarless,
+                                ..input(layout, inset)
+                            });
+                            let case = format!(
+                                "{layout:?} toolbarless={toolbarless} tabs={has_sidebar} dock={dock} full={full_screen} trailing={trailing}"
+                            );
+                            let arc_field_away = layout == ArcSidebar && !has_sidebar;
+                            let wants_toolbarless =
+                                has_sidebar && (toolbarless || layout == ArcSidebar);
+                            assert_eq!(laid.toolbarless, wants_toolbarless, "{case}");
+                            assert_eq!(laid.toolbarless, laid.toolbar == 0.0, "{case}");
+                            assert_eq!(laid.toolbar, laid.toolbar_row, "{case}");
+                            if arc_field_away {
+                                assert!(laid.toolbar > 0.0, "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
